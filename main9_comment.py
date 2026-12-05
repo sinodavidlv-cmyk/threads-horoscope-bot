@@ -1,23 +1,46 @@
 import os
-import time  
+import sys
+import time
+import random
 import requests
 from datetime import datetime, timezone, timedelta
 from google import genai
+from google.genai import errors
 
-# 1. 呼叫 Gemini AI 生成每日 12 生肖配對運勢_
+MODELS = ["gemini-3.8-flash", "gemini-3.6-flash"]  # 想加備援就往後加
+RETRYABLE = {429, 500, 502, 503, 504}
+
+
+# ---------- 1. Gemini 生成 ----------
+def gen_text(client, prompt, tries_per_model=3, base_wait=15):
+    last = None
+    for model in MODELS:
+        for i in range(tries_per_model):
+            try:
+                res = client.models.generate_content(model=model, contents=prompt)
+                text = (res.text or "").strip()
+                if not text:
+                    raise ValueError("模型回傳空內容")
+                return text
+            except errors.APIError as e:
+                last = e
+                if e.code not in RETRYABLE:
+                    raise  # 400/403/404 重試沒意義
+                wait = min(90, base_wait * 2 ** i) + random.uniform(0, 5)
+                print(f"⚠️ {model} 第{i+1}次失敗({e.code}),等 {wait:.0f} 秒")
+                time.sleep(wait)
+    raise last
+
+
 def generate_horoscope_content():
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("❌ 找不到 GEMINI_API_KEY 環境變數")
-
     client = genai.Client(api_key=api_key)
 
-    # 1. 先計算台灣時間 (UTC+8) 的當日日期
     tz_taiwan = timezone(timedelta(hours=8))
     today_str = datetime.now(tz_taiwan).strftime("%m/%d")
 
-    # 2. 將 prompt 改為 f-string (注意 prompt = f""" 的小寫 f)
-    # 並直接把 {today_str} 帶入 Prompt 內
     prompt = f"""
 你是一位風格活潑、精通星象的語錄型專家。
 請為 Threads 社群平台撰寫一則繁體中文「今日 12 生肖配對短評總整理」。
@@ -30,130 +53,130 @@ def generate_horoscope_content():
 5. 全部字數，包括符號、特殊字元都必須嚴格控制在 450 字內，排版適合手機閱讀。
 """
 
-    # 自回留言 Prompt
+    # 主貼文:失敗就讓程式失敗
+    main_text = gen_text(client, prompt).replace("\n\n", "\n")[:500]
+
+    # 留言:帶入貼文內容,範例換成生肖情境
     reply_prompt = f"""
 你是一位講話犀利、容易引發同感的 Threads 網友。
-請針對今天的生肖運勢，寫一則短小精悍（50字以內）的自回留言，用來吸引讀者留言互動。
+以下是今天的貼文:
+{main_text}
 
-【任務目標】
-請為上述貼文寫一段「引導粉絲互動」的熱門留言。
+請針對這則貼文寫一則 50 字以內的第一樓留言,吸引讀者互動。
 
-【角色設定與語氣】
-以「一般網友/熱情讀者」的視角進行幽默吐槽，目的在於引發同感、標記朋友（@）與留言互動。
+規範:
+1. 嚴禁吐槽貼文本身(不要說瞎編、不準、假的)。
+2. 針對貼文中的生肖配對結果,做生活化情境的極端延伸,或幽默自嘲、幫特定生肖說話。
+3. 必須有明確 CTA,例如 @某個朋友、留言+1、某生肖的出來承認。
+4. 不要標題,直接輸出留言文字。
 
-【留言寫作規範】
-1. 嚴禁吐槽發文本身（例如：不要說「瞎編」、「不準」、「假的」）。
-2. 吐槽方向：請針對選項結果進行「生活化情境的極端延伸」或「幽默自嘲/幫特定群體說話」。
-3. 必須包含明確的 Call to Action (CTA)，例如：@身邊某個朋友、留言+1、選A的出來承認等。
-4. 不要寫任何標題，直接輸出留言文字即可。
-
-【吐槽策略範例庫】
-- 偏執型吐槽：「選A的冷靜一點！遇到貓頭鷹只會被牠盯到心虛吧？求解釋！」
-- 自嘲型吐槽：「屬羊的今天有桃花？求求了，希望這次是正緣，爛桃花我真的會謝 🥲 @你單身屬羊的朋友」
-- 情境化吐槽：「選B的確定？小鹿在路上橫衝直撞哪裡讓人安心了啦」
+範例風格:
+- 「屬羊的今天有桃花?求求了,希望這次是正緣,爛桃花我真的會謝 🥲 @你單身屬羊的朋友」
+- 「屬鼠配屬牛是六合?我家那隻屬牛的連訊息都已讀不回,這算哪門子合 😤 @屬牛的出來說話」
 """
+    try:
+        reply_text = gen_text(client, reply_prompt, tries_per_model=2)[:500]
+    except Exception as e:
+        print(f"⚠️ 留言生成失敗,只發主貼文: {e}")
+        reply_text = None
 
-    main_text, reply_text = None, None
-    for attempt in range(6):
-        model = "gemini-3.8-flash" if attempt < 3 else "gemini-3.6-flash"
-        try:
-            if main_text is None:
-                res_main = client.models.generate_content(model=model, contents=prompt)
-                main_text = res_main.text.replace('\n\n', '\n').strip()
-            if reply_text is None:
-                res_reply = client.models.generate_content(model=model, contents=reply_prompt)
-                reply_text = res_reply.text.strip()
-            return main_text, reply_text
-        except Exception as e:
-            print(f"⚠️ 第 {attempt+1} 次失敗({model}): {e}")
-            if attempt == 5:
-                raise e
-            time.sleep(10 * (attempt + 1))
+    return main_text, reply_text
 
-# 2. 自動刷新 Threads Long-Lived Token
+
+# ---------- 2. Token 刷新 ----------
 def refresh_threads_token():
     token = os.environ.get("THREADS_ACCESS_TOKEN")
     url = "https://graph.threads.net/refresh_access_token"
-    params = {
-        "grant_type": "th_refresh_token",
-        "access_token": token
-    }
+    params = {"grant_type": "th_refresh_token", "access_token": token}
     try:
-        res = requests.get(url, params=params).json()
+        res = requests.get(url, params=params, timeout=30).json()
         if "access_token" in res:
             print("🔄 成功刷新 Threads 長效 Token！")
+            print("token 是否變了:", res["access_token"] != token,
+                  "| expires_in:", res.get("expires_in"))
             return res["access_token"]
     except Exception as e:
         print(f"⚠️ Token 刷新提示: {e}")
     return token
 
-# 3. 發布貼文與自動自回至 Threads API
+
+# ---------- 3. 發文 ----------
+def post_reply(user_id, access_token, parent_id, text, retries=3):
+    create_url = f"https://graph.threads.net/v1.0/{user_id}/threads"
+    publish_url = f"https://graph.threads.net/v1.0/{user_id}/threads_publish"
+    for i in range(retries):
+        try:
+            time.sleep(5 + 5 * i)
+            r = requests.post(create_url, data={
+                "media_type": "TEXT",
+                "text": text,
+                "reply_to_id": parent_id,
+                "access_token": access_token
+            }, timeout=30).json()
+            cid = r.get("id")
+            if not cid:
+                raise RuntimeError(f"建立留言容器失敗: {r}")
+
+            time.sleep(5)
+            p = requests.post(publish_url, data={
+                "creation_id": cid,
+                "access_token": access_token
+            }, timeout=30).json()
+            if p.get("id"):
+                print(f"🔥 成功自動在第一樓留言!Reply ID: {p['id']}")
+                return True
+            raise RuntimeError(f"發布留言失敗: {p}")
+        except Exception as e:
+            print(f"⚠️ 留言第 {i+1} 次失敗: {e}")
+    return False
+
+
 def post_to_threads(text_content, reply_content):
     user_id = os.environ.get("THREADS_USER_ID")
     access_token = refresh_threads_token()
-    
-    # 建立主貼文容器
+
     create_url = f"https://graph.threads.net/v1.0/{user_id}/threads"
-    payload = {
+    res = requests.post(create_url, data={
         "media_type": "TEXT",
         "text": text_content,
         "access_token": access_token
-    }
-    
-    res = requests.post(create_url, data=payload, timeout=30).json()
+    }, timeout=30).json()
     creation_id = res.get("id")
-    
     if not creation_id:
         print("❌ 建立 Threads 貼文容器失敗:", res)
         return False
-        
+
     print(f"✅ 主貼文容器建立成功! Container ID: {creation_id}")
     print("⏳ 等待 Meta 後端同步資料 (10秒)...")
     time.sleep(10)
 
-    # 發布主貼文
     publish_url = f"https://graph.threads.net/v1.0/{user_id}/threads_publish"
-    pub_payload = {
+    pub_res = requests.post(publish_url, data={
         "creation_id": creation_id,
         "access_token": access_token
-    }
-    
-    pub_res = requests.post(publish_url, data=pub_payload, timeout=30).json()
+    }, timeout=30).json()
     published_id = pub_res.get("id")
-    
     if not published_id:
         print("❌ 發布主貼文失敗:", pub_res)
         return False
 
     print(f"🎉 成功自動發布貼文至 Threads! Post ID: {published_id}")
-    
-    # 自動發布第一條留言
-    print("💬 開始自動發布第一樓留言...")
-    time.sleep(5)
-    
-    reply_container_payload = {
-        "media_type": "TEXT",
-        "text": reply_content,
-        "reply_to_id": published_id,
-        "access_token": access_token
-    }
-    
-    reply_res = requests.post(create_url, data=reply_container_payload).json()
-    reply_creation_id = reply_res.get("id")
-    
-    if reply_creation_id:
-        time.sleep(5)
-        pub_reply_res = requests.post(publish_url, data={"creation_id": reply_creation_id, "access_token": access_token}).json()
-        if pub_reply_res.get("id"):
-            print(f"🔥 成功自動在第一樓留言！Reply ID: {pub_reply_res.get('id')}")
-        else:
-            print("⚠️ 留言發布失敗:", pub_reply_res)
-            
+
+    # 主貼文已成功:此後任何留言問題都不能讓程式失敗
+    if reply_content:
+        try:
+            if not post_reply(user_id, access_token, published_id, reply_content):
+                print("::warning::主貼文已發出,但留言失敗")
+        except Exception as e:
+            print(f"::warning::留言流程意外錯誤,主貼文已發出: {e}")
+
     return True
+
 
 if __name__ == "__main__":
     print("🔮 [測試版本] 開始生成今日星座貼文與熱門留言...")
     content, reply_comment = generate_horoscope_content()
-    print("📝 生成貼文預覽：\n" + "-"*30 + f"\n{content}\n" + "-"*30)
+    print("📝 生成貼文預覽：\n" + "-" * 30 + f"\n{content}\n" + "-" * 30)
     print(f"💬 自回留言預覽：{reply_comment}")
-    post_to_threads(content, reply_comment)
+    if not post_to_threads(content, reply_comment):
+        sys.exit(1)
