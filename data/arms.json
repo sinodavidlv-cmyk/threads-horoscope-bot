@@ -1,15 +1,15 @@
 {
- "updated": "2026-11-29T01:19:48+00:00",
- "n_matured": 127,
+ "updated": "2026-12-06T01:42:54+00:00",
+ "n_matured": 96,
  "series_prob": {
-  "main7": 0.189,
+  "main7": 0.372,
   "main8": 0.15,
   "other": 0.15,
   "main9": 1.0,
   "english": 0.15,
   "main6": 0.156,
   "news": 0.15,
-  "main6_old": 0.601
+  "main6_old": 0.573
  },
  "dims": {}
 }
