@@ -1,13 +1,13 @@
 {
- "updated": "2026-12-13T08:36:51+00:00",
- "n_matured": 72,
+ "updated": "2026-12-20T23:36:52+00:00",
+ "n_matured": 41,
  "series_prob": {
-  "main8": 0.2,
-  "other": 0.2,
+  "other": 0.201,
   "main9": 1.0,
-  "main6": 0.207,
+  "main6": 0.225,
   "english": 0.2,
-  "main7": 0.817
+  "main7": 0.325,
+  "main8": 0.262
  },
  "dims": {}
 }
